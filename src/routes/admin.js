@@ -11,7 +11,7 @@ import { log } from '../lib/log.js'
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } })
 
-export function adminRoutes({ auth, mainApi }) {
+export function adminRoutes({ auth, mainApi, caApi = mainApi }) {
   const r = Router()
   r.use(auth.requireAuth, auth.requireAdmin)
 
@@ -23,8 +23,8 @@ export function adminRoutes({ auth, mainApi }) {
   const deny = (res, examId) => res.status(403).json({ error: `You don't have access to ${examId || 'this exam'}'s domain` })
 
   /** Forward to the existing API and relay its status + JSON body. */
-  async function forward(res, method, path, { data, params, headers } = {}) {
-    const resp = await mainApi.request({ method, url: path, data, params, headers })
+  async function forward(res, method, path, { data, params, headers, client = mainApi } = {}) {
+    const resp = await client.request({ method, url: path, data, params, headers })
     res.status(resp.status).json(resp.data)
   }
 
@@ -124,18 +124,19 @@ export function adminRoutes({ auth, mainApi }) {
     } catch (e) { next(e) }
   })
 
-  // ── super-admin-only modules (Current Affairs / scheduler) ──
+  // ── super-admin-only modules (Current Affairs / scheduler) → the question-generation server (CA_API_URL) ──
+  const ensureCa = (res) => { if (caApi) return true; res.status(503).json({ error: 'CA_API_URL is not configured on the admin server' }); return false }
   r.get('/ca-status', auth.requireSuperAdmin, async (_req, res, next) => {
-    if (!ensureApi(res)) return
-    try { await forward(res, 'get', '/admin/ca-status') } catch (e) { next(e) }
+    if (!ensureCa(res)) return
+    try { await forward(res, 'get', '/admin/ca-status', { client: caApi }) } catch (e) { next(e) }
   })
   r.get('/ca-log', auth.requireSuperAdmin, async (req, res, next) => {
-    if (!ensureApi(res)) return
-    try { await forward(res, 'get', '/admin/ca-log', { params: { limit: req.query.limit || 5 } }) } catch (e) { next(e) }
+    if (!ensureCa(res)) return
+    try { await forward(res, 'get', '/admin/ca-log', { params: { limit: req.query.limit || 5 }, client: caApi }) } catch (e) { next(e) }
   })
   r.post('/run-ca', auth.requireSuperAdmin, async (req, res, next) => {
-    if (!ensureApi(res)) return
-    try { await forward(res, 'post', '/admin/run-ca', { data: {} }); log('ca.run', { by: req.user.email }) } catch (e) { next(e) }
+    if (!ensureCa(res)) return
+    try { await forward(res, 'post', '/admin/run-ca', { data: {}, client: caApi }); log('ca.run', { by: req.user.email }) } catch (e) { next(e) }
   })
 
   return r

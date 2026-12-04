@@ -20,7 +20,7 @@ import { log } from './lib/log.js'
  *   config  — loadConfig() result
  *   missing — list of missing env settings (shown by /health)
  */
-export function createApp({ store, subscriptions = null, authService = null, students = null, payments = null, mainApi, config, missing = [] }) {
+export function createApp({ store, subscriptions = null, authService = null, students = null, payments = null, mainApi, caApi = null, config, missing = [] }) {
   const app = express()
   app.disable('x-powered-by')
   app.set('trust proxy', 1)
@@ -49,7 +49,7 @@ export function createApp({ store, subscriptions = null, authService = null, stu
     if (students) app.use('/api/public', publicRoutes({ students }))
     app.use('/api/payments', paymentRoutes({ auth, payments, config }))     // Cashfree (503 when not configured)         // logged-out pages
     app.use('/api/access', accessRoutes({ auth, store }))
-    app.use('/api/admin', adminRoutes({ auth, mainApi }))
+    app.use('/api/admin', adminRoutes({ auth, mainApi, caApi: caApi || mainApi }))   // CA → CA_API_URL
     if (subscriptions) app.use('/api/subscriptions', subscriptionRoutes({ auth, subscriptions }))   // super admin only
   }
 
@@ -60,6 +60,12 @@ export function createApp({ store, subscriptions = null, authService = null, stu
     if (err instanceof AccessError) return res.status(err.status).json({ error: err.message })
     if (err?.response) {                       // error response from the existing API → relay it
       return res.status(err.response.status).json(err.response.data ?? { error: 'Upstream error' })
+    }
+    // An upstream server (main API / question-generation server) did not answer at all
+    if (err?.isAxiosError && !err.response) {
+      const ca = /\/(run-ca|ca-status|ca-log)$/.test(req.path)
+      log('upstream.unreachable', { path: req.path, code: err.code })
+      return res.status(502).json({ error: ca ? 'Could not reach the question-generation server (CA_API_URL) — it is offline or its port is blocked' : 'Could not reach the MockTest API — please try again' })
     }
     if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'File too large — max 20MB' })
     log('error', { path: req.path, message: err?.message })

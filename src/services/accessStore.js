@@ -220,7 +220,7 @@ export function createAccessStore(supabase, config) {
       .update({ domains, updated_at: new Date().toISOString() })
       .eq('user_id', userId).eq('role', 'admin').select('user_id, email, role, domains')
     if (error) throw new AccessError(502, 'Could not update access')
-    if (!data?.length) throw new AccessError(404, 'Domain admin not found')
+    if (!data?.length) throw new AccessError(404, 'Author not found')
     return data[0]
   }
 
@@ -229,7 +229,7 @@ export function createAccessStore(supabase, config) {
     const { data, error } = await supabase.from('admin_access')
       .delete().eq('user_id', userId).eq('role', 'admin').select('user_id, email')
     if (error) throw new AccessError(502, 'Could not revoke access')
-    if (!data?.length) throw new AccessError(404, 'Domain admin not found')
+    if (!data?.length) throw new AccessError(404, 'Author not found')
     return data[0]
   }
 

@@ -20,6 +20,9 @@ export function loadConfig(env = process.env) {
     allowedOrigins: list(env.ALLOWED_ORIGINS || 'http://localhost:3000'),
     mainApiUrl: (env.MAIN_API_URL || '').replace(/\/+$/, ''),
     mainApiAdminKey: env.MAIN_API_ADMIN_KEY || '',
+    // Current Affairs / question-generation server (run-ca, ca-status, ca-log). Defaults to the main API.
+    caApiUrl: (env.CA_API_URL || env.MAIN_API_URL || '').replace(/\/+$/, ''),
+    caApiAdminKey: env.CA_API_ADMIN_KEY || env.MAIN_API_ADMIN_KEY || '',
     // Users & Subscriptions: changes to the `subscriptions` table are OFF unless this is exactly "true".
     allowSubscriptionWrites: String(env.ALLOW_SUBSCRIPTION_WRITES || '').trim().toLowerCase() === 'true',
   }

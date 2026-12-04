@@ -510,3 +510,25 @@ test("metadata: welcome guide flag + phone accepted, still no plan", async () =>
   assert.equal((await call("/api/me/metadata", { token: "tok-student", method: "PATCH", body: { welcome_guide_done: true, plan: "pro" } })).status, 400)
   assert.equal((await call("/api/me/metadata", { token: "tok-student", method: "PATCH", body: { welcome_guide_done: "yes" } })).status, 400)
 })
+
+test("Current Affairs goes to the CA server (CA_API_URL), other admin calls to the main API", async () => {
+  const ca = []; const caApi = { request: async (o) => { ca.push([o.method, o.url]); return { status: 200, data: { ok: "ca" } } } }
+  const srv = createApp({ store, subscriptions, authService, students, payments, mainApi, caApi, config }).listen(0)
+  await new Promise((r) => srv.once("listening", r))
+  const at = "http://127.0.0.1:" + srv.address().port
+  const go = (p, method = "GET", token = "tok-super") => fetch(at + p, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: method === "POST" ? "{}" : undefined })
+  assert.equal((await go("/api/admin/run-ca", "POST")).status, 200)
+  assert.equal((await go("/api/admin/ca-status")).status, 200)
+  assert.equal((await go("/api/admin/run-ca", "POST", "tok-banking")).status, 403)          // super admin only
+  srv.close()
+  assert.deepEqual(ca, [["post", "/admin/run-ca"], ["get", "/admin/ca-status"]])
+})
+
+test("unreachable question server → clear 502 message (not a generic server error)", async () => {
+  const caApi = { request: async () => { const e = new Error("timeout"); e.isAxiosError = true; e.code = "ECONNABORTED"; throw e } }
+  const srv = createApp({ store, subscriptions, authService, students, payments, mainApi, caApi, config }).listen(0)
+  await new Promise((r) => srv.once("listening", r))
+  const r = await fetch("http://127.0.0.1:" + srv.address().port + "/api/admin/run-ca", { method: "POST", headers: { Authorization: "Bearer tok-super", "Content-Type": "application/json" }, body: "{}" })
+  srv.close()
+  assert.equal(r.status, 502); assert.match((await r.json()).error, /question-generation server/)
+})

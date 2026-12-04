@@ -2,7 +2,7 @@
 //   src/index.js — local / any Node host (`npm run dev`, `npm start`): calls app.listen
 //   server.js    — Vercel (Express preset): default-exports the app, Vercel serves it
 import { loadConfig, missingConfig } from './config/env.js'
-import { createSupabase, createMainApi } from './lib/clients.js'
+import { createSupabase, createMainApi, createCaApi } from './lib/clients.js'
 import { createAccessStore } from './services/accessStore.js'
 import { createSubscriptionStore } from './services/subscriptionStore.js'
 import { createAuthService } from './services/authService.js'
@@ -22,6 +22,7 @@ export function buildServer() {
   const payments = supabase && config.cashfree.appId && config.cashfree.secret
     ? createPaymentStore({ supabase, cashfree: createCashfree(config.cashfree), students }) : null
   const mainApi = createMainApi(config)
-  const app = createApp({ store, subscriptions, authService, students, payments, mainApi, config, missing })
+  const caApi = createCaApi(config)
+  const app = createApp({ store, subscriptions, authService, students, payments, mainApi, caApi, config, missing })
   return { app, config, missing }
 }

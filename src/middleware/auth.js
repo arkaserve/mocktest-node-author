@@ -35,7 +35,7 @@ export function makeAuth(store) {
 
   const requireAdmin = (req, res, next) => {
     if (passwordGate(req, res)) return
-    return ['admin', 'super_admin'].includes(req.access?.role) ? next() : res.status(403).json({ error: 'Admin access required' })
+    return ['admin', 'super_admin'].includes(req.access?.role) ? next() : res.status(403).json({ error: 'Author access required' })
   }
 
   const requireSuperAdmin = (req, res, next) => {

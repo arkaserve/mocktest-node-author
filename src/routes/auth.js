@@ -18,7 +18,7 @@ const ADMIN_ROLES = ['admin', 'super_admin']
 const COOKIE = 'mt_oauth'
 
 // Same answer for every email, so these can't be used to discover which emails exist / are admins.
-export const FORGOT_MESSAGE = 'If this email belongs to an admin account, a password reset link has been sent. Check your inbox (and spam folder).'
+export const FORGOT_MESSAGE = 'If this email belongs to an author account, a password reset link has been sent. Check your inbox (and spam folder).'
 export const FORGOT_MESSAGE_STUDENT = 'If an account exists for this email, a password reset link has been sent. Check your inbox (and spam folder).'
 
 const bad = (res, err) => res.status(400).json({ error: err.issues?.[0]?.message || 'Invalid request' })
@@ -72,7 +72,7 @@ export function authRoutes({ store, config, authService, auth }) {
       if (parsed.data.app === 'admin' && !ADMIN_ROLES.includes(access.role)) {
         await authService.revoke(session.access_token)           // no admin session is ever handed out
         log('auth.login_rejected', { email: user.email, reason: 'not-admin' })
-        return res.status(403).json({ error: `${user.email} is not an admin account. Only accounts created by the super admin can sign in here.`, code: 'NOT_ADMIN' })
+        return res.status(403).json({ error: `${user.email} is not an author account. Only accounts created by the super admin can sign in here.`, code: 'NOT_ADMIN' })
       }
       log('auth.login', { email: user.email, app: parsed.data.app || 'student' })
       res.json({ session, user, access })
