@@ -4,7 +4,7 @@ import { log } from './lib/log.js'
 
 const { app, config, missing } = buildServer()
 
-app.listen(config.port, () => {
+app.listen(config.port, '127.0.0.1', () => {
   log('server.start', { port: config.port, subscriptionWrites: config.allowSubscriptionWrites, allowedOrigins: config.allowedOrigins, missingConfig: missing })
   if (missing.length) console.warn(`⚠  Missing settings in .env: ${missing.join(', ')} — see .env.example`)
 })
