@@ -15,7 +15,7 @@ export const passwordSchema = z.object({
     .refine((p) => /[A-Za-z]/.test(p) && /\d/.test(p), 'Password must contain letters and numbers'),
 })
 const PROVIDERS = ['google', 'apple']
-const ADMIN_ROLES = ['admin', 'super_admin']
+const ADMIN_ROLES = ['admin']          // this server: Authors only (super admins use mocktest-node-superadmin)
 const COOKIE = 'mt_oauth'
 // Android/iOS app sign-in: `?return=app` → after Google/Apple the server shows a tiny page that opens the app
 // through its registered link (com.arkaserve.prep://login-callback?mt_auth=…). A browser tab can't reliably

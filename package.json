@@ -1,5 +1,5 @@
 {
-  "name": "server-for-admin-panel",
+  "name": "mocktest-node-author",
   "version": "1.0.0",
   "private": true,
   "description": "MockTest admin access server — super admin & domain admin module access (Node.js + Express)",
