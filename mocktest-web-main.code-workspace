@@ -8,6 +8,9 @@
 		},
 		{
 			"path": "../admin-panel"
+		},
+		{
+			"path": "../mocktest-engine"
 		}
 	],
 	"settings": {}

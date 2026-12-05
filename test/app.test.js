@@ -432,7 +432,7 @@ test('avatar: images only, 4 MB max', async () => {
 
 // ── Cashfree payments ──────────────────────────────────────────────────────
 import crypto from 'node:crypto'
-import { activateOrder } from '../src/services/paymentStore.js'
+import { activateOrder, createPaymentStore } from '../src/services/paymentStore.js'
 
 test('cashfree order: sign-in required, plan validated, browser price ignored, return URL on an allowed site', async () => {
   assert.equal((await call('/api/payments/cashfree/order', { method: 'POST', body: { plan: 'pro' } })).status, 401)
@@ -443,6 +443,30 @@ test('cashfree order: sign-in required, plan validated, browser price ignored, r
   const [, o] = calls.filter((c) => c[0] === 'cf-create').at(-1)
   assert.equal(o.planId, 'pro'); assert.equal(o.userId, USERS['tok-student'].id); assert.equal(o.amount, undefined)
   assert.equal(o.returnUrl, 'http://localhost:3000/?sub=cf&order_id=ORDER_ID')
+})
+
+test('cashfree order from the app returns to the server page; checkout + return pages are safe', async () => {
+  const r = await call('/api/payments/cashfree/order', { token: 'tok-student', method: 'POST', body: { plan: 'basic', client: 'app' } })
+  assert.equal(r.status, 200)
+  const [, o] = calls.filter((c) => c[0] === 'cf-create').at(-1)
+  assert.match(o.returnUrl, /^http:\/\/127\.0\.0\.1:\d+\/api\/payments\/cashfree\/return\?order_id=ORDER_ID$/)
+  assert.equal((await call('/api/payments/cashfree/order', { token: 'tok-student', method: 'POST', body: { plan: 'basic', client: 'evil' } })).status, 400)
+
+  const ok = await fetch(base + '/api/payments/cashfree/checkout?session=sess_ABC-123.xyz&mode=sandbox')
+  assert.equal(ok.status, 200)
+  const csp = ok.headers.get('content-security-policy') || ''
+  assert.match(csp, /script-src 'nonce-[^']+' https:\/\/\*\.cashfree\.com/); assert.doesNotMatch(csp, /unsafe-inline'[^;]*script|script-src[^;]*unsafe-inline/)
+  const html = await ok.text()
+  assert.ok(html.includes('"paymentSessionId":"sess_ABC-123.xyz"') && html.includes('"mode":"sandbox"'))
+  // anything that could break out of the script is refused, not echoed
+  const bad = await fetch(base + '/api/payments/cashfree/checkout?session=' + encodeURIComponent('x</script><script>alert(1)</script>') + '&mode=sandbox')
+  assert.equal(bad.status, 400); assert.ok(!(await bad.text()).includes('alert(1)'))
+  assert.equal((await fetch(base + '/api/payments/cashfree/checkout?session=sess_ABC-123.xyz&mode=live')).status, 400)
+
+  const ret = await fetch(base + '/api/payments/cashfree/return?order_id=mt_basic_abcdef12_1700000000000')
+  assert.equal(ret.status, 200); assert.match(await ret.text(), /Payment finished/)
+  const retBad = await fetch(base + '/api/payments/cashfree/return?order_id=' + encodeURIComponent('<img src=x>'))
+  assert.ok(!(await retBad.text()).includes('<img src=x>'))
 })
 
 test('cashfree verify: own order only, then activation', async () => {
@@ -464,7 +488,7 @@ test('cashfree webhook: valid signature activates, forged one is refused', async
   assert.ok(calls.some((c) => c[0] === 'cf-activate' && c[1] === 'mt_pro_abcdef12_1'))
 })
 
-test('cashfree off (no keys) → 503 so the website falls back to Stripe', async () => {
+test('cashfree off (no keys) → 503 so the website/app fall back to Stripe', async () => {
   const srv = createApp({ store, subscriptions, authService, students, payments: null, mainApi, config }).listen(0)
   await new Promise((r) => srv.once('listening', r))
   const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/payments/cashfree/order`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer tok-student' }, body: JSON.stringify({ plan: 'pro' }) })
@@ -490,6 +514,48 @@ test('activateOrder: only PAID + right amount; once per order', async () => {
   assert.equal(rows[0].period_end, '2026-12-19T00:00:00.000Z'); assert.equal(rows[0].cashfree_payment_id, '555'); assert.equal(rows[0].amount, 499)
   const second = await activateOrder(mk(paid), 'o1')                                   // verify + webhook both arrive
   assert.equal(second.already, true); assert.equal(rows.length, 1)                    // still one subscription
+})
+
+test('transaction history: every outcome is recorded; history errors never block payment', async () => {
+  const hist = []
+  const mk = (order, payments, recordTxn = async (r) => { hist.push(r) }) => ({
+    cashfree: { getOrder: async () => order, getPayments: async () => payments },
+    findByOrderId: async () => null, insertSubscription: async () => true,
+    syncPlan: async (uid) => ({ id: uid }), recordTxn, now: () => new Date('2026-11-19T00:00:00Z'),
+  })
+  const base0 = { order_amount: 499, order_currency: 'INR', order_tags: { user_id: 'u1', plan: 'pro' } }
+  await activateOrder(mk({ ...base0, order_status: 'ACTIVE' }, [{ payment_status: 'FAILED', payment_group: 'upi', payment_message: 'Insufficient funds', cf_payment_id: 9 }]), 'o-fail')
+  await activateOrder(mk({ ...base0, order_status: 'ACTIVE' }, [{ payment_status: 'USER_DROPPED' }]), 'o-drop')
+  await activateOrder(mk({ ...base0, order_status: 'EXPIRED' }, []), 'o-exp')
+  await assert.rejects(activateOrder(mk({ ...base0, order_status: 'PAID', order_amount: 1 }, []), 'o-amt'), /does not match/)
+  await activateOrder(mk({ ...base0, order_status: 'PAID' }, [{ payment_status: 'SUCCESS', payment_group: 'credit_card', cf_payment_id: 77 }]), 'o-paid')
+  const by = Object.fromEntries(hist.map((r) => [r.order_id, r]))
+  assert.equal(by['o-fail'].status, 'FAILED'); assert.equal(by['o-fail'].failure_reason, 'Insufficient funds'); assert.equal(by['o-fail'].payment_method, 'upi')
+  assert.equal(by['o-drop'].status, 'CANCELLED'); assert.equal(by['o-exp'].status, 'EXPIRED'); assert.equal(by['o-amt'].status, 'AMOUNT_MISMATCH')
+  assert.equal(by['o-paid'].status, 'PAID'); assert.equal(by['o-paid'].cf_payment_id, '77'); assert.equal(by['o-paid'].paid_at, '2026-11-19T00:00:00.000Z')
+  // two attempts: the most recent one (by time) is recorded, not just the first in Cashfree's list
+  await activateOrder(mk({ ...base0, order_status: 'ACTIVE' }, [
+    { payment_status: 'FAILED', payment_time: '2026-11-19T10:00:00+05:30', payment_message: 'old failure' },
+    { payment_status: 'PENDING', payment_time: '2026-11-19T10:05:00+05:30' },
+  ]), 'o-retry')
+  assert.equal(hist.filter((r) => r.order_id === 'o-retry').at(-1).status, 'PENDING')
+  // already activated (verify + webhook): stays PAID, paid_at is not moved
+  const again = { ...mk({ ...base0, order_status: 'PAID' }, [{ payment_status: 'SUCCESS', cf_payment_id: 77 }]), findByOrderId: async () => ({ id: 1 }) }
+  const n = hist.length
+  assert.equal((await activateOrder(again, 'o-paid')).already, true)
+  const last = hist.slice(n).at(-1); assert.equal(last.status, 'PAID'); assert.equal('paid_at' in last, false)
+  // the store's recordTxn swallows errors (missing table) — activation still succeeds
+  const store = createPaymentStore({
+    supabase: { from: (t) => t === 'payment_transactions'
+      ? { upsert: async () => ({ error: { message: 'relation "payment_transactions" does not exist' } }) }
+      : { select: () => ({ eq: () => ({ limit: async () => ({ data: [], error: null }) }) }), insert: async () => ({ error: null }) },
+      auth: { admin: { getUserById: async () => ({ data: { user: { email: 'a@b.c' } } }) } } },
+    cashfree: { mode: 'sandbox', getOrder: async () => ({ ...base0, order_status: 'PAID' }), getPayments: async () => [],
+      createOrder: async (o) => ({ order_id: o.order_id, payment_session_id: 'ps', order_status: 'ACTIVE' }) },
+    students: { syncPlan: async (uid) => ({ id: uid }) },
+  })
+  assert.equal((await store.createOrder({ userId: '12345678-aaaa', planId: 'pro', returnUrl: 'x/ORDER_ID' })).payment_session_id, 'ps')
+  assert.equal((await store.activate('o-x')).status, 'ok')
 })
 
 test('cashfree client: sandbox URL + headers; webhook signature check', async () => {
