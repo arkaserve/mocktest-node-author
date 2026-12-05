@@ -4,6 +4,7 @@
    role/domain check it is forwarded unchanged (same body, same path), so questions
    are stored exactly as today. The admin key is added here, never by the browser.
    ══════════════════════════════════════════════════════════════════════════ */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Router } from 'express'
 import multer from 'multer'
 import { canUseExam } from '../middleware/auth.js'
@@ -11,9 +12,21 @@ import { log } from '../lib/log.js'
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } })
 
-export function adminRoutes({ auth, mainApi, caApi = mainApi }) {
+// The live Python API checks the SIGNED-IN USER on every /admin/* call (a Supabase token whose app_metadata.role
+// is admin / super_admin) in addition to the server-side admin key. So each call to it carries the caller's own
+// Authorization header: remembered per request here and added by the wrapped clients below.
+const userAuth = new AsyncLocalStorage()
+const userHeader = () => { const a = userAuth.getStore(); return a ? { Authorization: a } : {} }
+const withUserToken = (client) => client && {
+  get: (url, cfg = {}) => client.get(url, { ...cfg, headers: { ...(cfg.headers || {}), ...userHeader() } }),
+  request: (cfg = {}) => client.request({ ...cfg, headers: { ...(cfg.headers || {}), ...userHeader() } }),
+}
+
+export function adminRoutes({ auth, mainApi: rawMain, caApi: rawCa = rawMain }) {
+  const mainApi = withUserToken(rawMain)
+  const caApi = withUserToken(rawCa)
   const r = Router()
-  r.use(auth.requireAuth, auth.requireAdmin)
+  r.use(auth.requireAuth, auth.requireAdmin, (req, _res, next) => userAuth.run(req.get('authorization') || '', next))
 
   const ensureApi = (res) => {
     if (mainApi) return true

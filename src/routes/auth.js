@@ -96,12 +96,18 @@ export function authRoutes({ store, config, authService, auth }) {
     const parsed = loginSchema.safeParse(req.body)
     if (!parsed.success) return bad(res, parsed.error)
     try {
-      const { session, user } = await authService.login(parsed.data.email, parsed.data.password)
+      let { session, user } = await authService.login(parsed.data.email, parsed.data.password)
       const access = await accessOf(user)
       if (parsed.data.app === 'admin' && !ADMIN_ROLES.includes(access.role)) {
         await authService.revoke(session.access_token)           // no admin session is ever handed out
         log('auth.login_rejected', { email: user.email, reason: 'not-admin' })
         return res.status(403).json({ error: `${user.email} is not an author account. Only accounts created by the super admin can sign in here.`, code: 'NOT_ADMIN' })
+      }
+      // The live Python API reads the role from the token (app_metadata.role). Make sure the account carries it,
+      // then hand out a fresh token that includes it (roles themselves still come from admin_access).
+      if (parsed.data.app === 'admin' && store.syncRoleClaim && await store.syncRoleClaim(user, access.role)) {
+        const fresh = await authService.refresh(session.refresh_token)
+        session = fresh.session; user = fresh.user || user
       }
       log('auth.login', { email: user.email, app: parsed.data.app || 'student' })
       res.json({ session, user, access })

@@ -118,6 +118,25 @@ export function createAccessStore(supabase, config) {
     if (access.role === 'super_admin') throw new AccessError(409, 'This user is a super admin — super admin access is managed in the database, not here.')
   }
 
+  /**
+   * Keep the account's app_metadata.role in step with the access tables. The live Python API reads the role from
+   * the signed-in user's token, so Authors get 'admin', super admins 'super_admin', and a removed Author null.
+   * Merges with the existing app_metadata (provider info, must_change_password stay). Returns true if changed.
+   */
+  async function setRoleClaim(userId, role) {
+    const { data } = await supabase.auth.admin.getUserById(userId)
+    const meta = data?.user?.app_metadata || {}
+    if ((meta.role ?? null) === (role ?? null)) return false
+    const { error } = await supabase.auth.admin.updateUserById(userId, { app_metadata: { ...meta, role: role ?? null } })
+    if (error) throw new AccessError(502, 'Could not update the account role')
+    return true
+  }
+  /** At admin sign-in: set the role on the account if its token doesn't carry it yet. */
+  async function syncRoleClaim(user, role) {
+    if ((user.app_metadata?.role ?? null) === (role ?? null)) return false
+    return setRoleClaim(user.id, role)
+  }
+
   /** Grant (or update) domain-admin access by email. */
   async function grantAdmin(actor, { email, domains }) {
     const user = await findUserByEmail(email)
@@ -133,6 +152,7 @@ export function createAccessStore(supabase, config) {
       : supabase.from('admin_access').insert(row)
     const { error } = await q
     if (error) throw new AccessError(502, 'Could not save access')
+    await setRoleClaim(user.id, 'admin').catch(() => {})   // also set again at their next sign-in if this fails
     return { userId: user.id, email: user.email, role: 'admin', domains, created: !existing }
   }
 
@@ -152,7 +172,7 @@ export function createAccessStore(supabase, config) {
     const { data, error } = await supabase.auth.admin.createUser({
       email, password, email_confirm: true,
       user_metadata: { full_name: name, created_by_admin: true },
-      app_metadata: { must_change_password: true },
+      app_metadata: { must_change_password: true, role: 'admin' },   // role: read by the live Python API
     })
     if (error || !data?.user) throw new AccessError(400, `Could not create the account: ${error?.message || 'unknown error'}`)
     const user = data.user
@@ -207,8 +227,9 @@ export function createAccessStore(supabase, config) {
     if (await isCurrentPassword(user.email, password)) {
       throw new AccessError(400, 'Choose a new password — it can’t be the same as your current one.')
     }
+    const { data: cur } = await supabase.auth.admin.getUserById(user.id)
     const { error } = await supabase.auth.admin.updateUserById(user.id, {
-      password, app_metadata: { must_change_password: false },
+      password, app_metadata: { ...(cur?.user?.app_metadata || {}), must_change_password: false },   // keeps role
     })
     if (error) throw new AccessError(400, `Could not set the password: ${error.message}`)
     return { ok: true }
@@ -230,8 +251,9 @@ export function createAccessStore(supabase, config) {
       .delete().eq('user_id', userId).eq('role', 'admin').select('user_id, email')
     if (error) throw new AccessError(502, 'Could not revoke access')
     if (!data?.length) throw new AccessError(404, 'Author not found')
+    await setRoleClaim(userId, null).catch(() => {})       // the account no longer carries the admin role
     return data[0]
   }
 
-  return { getUserFromToken, getAccess, searchUsers, listAdmins, grantAdmin, createAdmin, setPermanentPassword, sendAdminPasswordReset, sendPasswordReset, updateDomains, revokeAdmin }
+  return { getUserFromToken, getAccess, searchUsers, listAdmins, grantAdmin, createAdmin, setPermanentPassword, sendAdminPasswordReset, sendPasswordReset, updateDomains, revokeAdmin, syncRoleClaim, setRoleClaim }
 }
