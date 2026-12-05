@@ -19,6 +19,8 @@ const metadataSchema = z.object({
   gender: str(30), referral_source: str(100), category: str(20), state: str(60), level: str(30),
   notif_off_subs: z.boolean(), notif_off_promo: z.boolean(),
   welcome_guide_done: z.boolean(),                       // first-time welcome guide finished (website)
+  notify_category: str(60),                               // "Coming soon" page: notify me when this category opens
+  notify_email: z.union([z.string().trim().email('Enter a valid email address').max(200), z.literal('')]),
 }).partial().strict()
 
 // Unknown keys are dropped (strip) — e.g. a student_id sent by the browser is ignored; the server sets it.

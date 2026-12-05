@@ -48,7 +48,11 @@ const authService = {
   refresh: async (rt) => { if (!rt.startsWith('rt-tok-')) throw new AccessError(401, 'Session expired — please sign in again'); return { session: { access_token: rt.slice(3), refresh_token: rt, expires_at: 1 }, user: {} } },
   userFromToken: async (t) => USERS[t] ? { id: USERS[t].id, email: USERS[t].email, user_metadata: { full_name: 'X' }, app_metadata: {} } : null,
   oauthStart: async (provider, o) => { calls.push(['oauth-start', provider, o.returnTo, o.callbackUrl]); return { url: 'https://example.supabase.co/auth/v1/authorize?provider=' + provider, cookie: 'SEALED' } },
-  oauthCallback: async (code, cookie) => { if (cookie !== 'SEALED') throw new AccessError(400, 'Sign-in expired'); return { code: 'C'.repeat(40), returnTo: 'http://localhost:3000/dashboard' } },
+  oauthCallback: async (code, cookie) => {
+    if (cookie === 'SEALED-APP') return { code: 'C'.repeat(40), returnTo: 'app' }
+    if (cookie !== 'SEALED') throw new AccessError(400, 'Sign-in expired'); return { code: 'C'.repeat(40), returnTo: 'http://localhost:3000/dashboard' }
+  },
+  returnToFromCookie: (cookie) => (cookie === 'SEALED-APP' ? 'app' : cookie === 'SEALED' ? 'http://localhost:3000/dashboard' : null),
   redeem: async (code) => { if (code !== 'C'.repeat(40)) throw new AccessError(400, 'Sign-in link expired'); return { session: { access_token: 'tok-student', refresh_token: 'rt-tok-student' }, user: { id: USERS['tok-student'].id, email: 'kid@gmail.com', app_metadata: {} } } },
 }
 // fake student store: records what the routes pass in
@@ -369,6 +373,29 @@ test('google: callback hands back a sealed code in the URL fragment; redeem give
   assert.equal((await post('/api/auth/oauth/redeem', { code: 'D'.repeat(40) })).status, 400)
 })
 
+test('app sign-in: return=app is kept; callback opens the app with the code (or the error), never the website', async () => {
+  const st = await fetch(base + '/api/auth/oauth/google/start?return=app', { redirect: 'manual' })
+  assert.equal(st.status, 302)
+  assert.equal(calls.filter((c) => c[0] === 'oauth-start').at(-1)[2], 'app')
+  // any other non-allowed return still falls back to the website (no open redirect)
+  await fetch(base + '/api/auth/oauth/google/start?return=' + encodeURIComponent('com.evil://x'), { redirect: 'manual' })
+  assert.equal(calls.filter((c) => c[0] === 'oauth-start').at(-1)[2], 'http://localhost:3000')
+
+  const ok = await fetch(base + '/api/auth/oauth/callback?code=abc', { redirect: 'manual', headers: { Cookie: 'mt_oauth=SEALED-APP' } })
+  assert.equal(ok.status, 200)
+  const html = await ok.text()
+  assert.ok(html.includes('com.arkaserve.prep://login-callback?mt_auth=' + 'C'.repeat(40)))
+  assert.ok(html.includes('intent://login-callback?mt_auth=' + 'C'.repeat(40) + '#Intent;scheme=com.arkaserve.prep;package=com.arkaserve.prep;end'))
+  assert.match(ok.headers.get('content-security-policy') || '', /script-src 'nonce-/)
+  assert.match(ok.headers.get('set-cookie') || '', /mt_oauth=;.*Max-Age=0/)
+
+  // cancelled / error from Google → back to the app with the error, escaped (no HTML injection)
+  const err = await fetch(base + '/api/auth/oauth/callback?error=access_denied&error_description=' + encodeURIComponent('<img src=x onerror=alert(1)>'), { redirect: 'manual', headers: { Cookie: 'mt_oauth=SEALED-APP' } })
+  assert.equal(err.status, 200)
+  const eh = await err.text()
+  assert.ok(eh.includes('mt_auth_error=') && !eh.includes('<img src=x'))
+})
+
 test('sealer: round-trips, rejects tampering, other secrets and expiry; off without a secret', async () => {
   const s = makeSealer('test-secret'); const t = s.seal({ a: 1 }, 60)
   assert.deepEqual(s.open(t), { a: 1 })
@@ -396,7 +423,9 @@ test('metadata: allowed fields saved for the signed-in user; plan / avatar / unk
   const ok = await call('/api/me/metadata', { token: 'tok-student', method: 'PATCH', body: { full_name: 'Kid', target_exam: 'ssc_cgl', onboarding_complete: true } })
   assert.equal(ok.status, 200)
   assert.deepEqual(lastCall('updateMetadata'), ['students.updateMetadata', KID, { full_name: 'Kid', target_exam: 'ssc_cgl', onboarding_complete: true }])
-  for (const body of [{ plan: 'ultimate' }, { subscription: 'pro' }, { plan_expires: '2099-01-01' }, { avatar_url: 'https://evil' }, { role: 'super_admin' }, { dob: '01/02/2005' }]) {
+  // "Coming soon" page (website + app): notify-me category + email
+  assert.equal((await call('/api/me/metadata', { token: 'tok-student', method: 'PATCH', body: { notify_category: 'ssc', notify_email: 'kid@gmail.com' } })).status, 200)
+  for (const body of [{ plan: 'ultimate' }, { subscription: 'pro' }, { plan_expires: '2099-01-01' }, { avatar_url: 'https://evil' }, { role: 'super_admin' }, { dob: '01/02/2005' }, { notify_email: 'not-an-email' }]) {
     assert.equal((await call('/api/me/metadata', { token: 'tok-student', method: 'PATCH', body })).status, 400, JSON.stringify(body))
   }
 })

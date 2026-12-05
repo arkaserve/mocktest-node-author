@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { Router } from 'express'
 import rateLimit from 'express-rate-limit'
 import { z } from 'zod'
@@ -16,6 +17,34 @@ export const passwordSchema = z.object({
 const PROVIDERS = ['google', 'apple']
 const ADMIN_ROLES = ['admin', 'super_admin']
 const COOKIE = 'mt_oauth'
+// Android/iOS app sign-in: `?return=app` → after Google/Apple the server shows a tiny page that opens the app
+// through its registered link (com.arkaserve.prep://login-callback?mt_auth=…). A browser tab can't reliably
+// follow a plain 302 to a custom scheme, so the page uses an Android intent:// link with a manual button too.
+const APP_RETURN = 'app'
+const APP_SCHEME = 'com.arkaserve.prep'
+const APP_PACKAGE = 'com.arkaserve.prep'
+
+/** Page that hands the sealed 60-second code (or an error) back to the app. */
+function appReturnPage(res, params) {
+  const qs = new URLSearchParams(params).toString()
+  const appUrl = `${APP_SCHEME}://login-callback?${qs}`
+  const intentUrl = `intent://login-callback?${qs}#Intent;scheme=${APP_SCHEME};package=${APP_PACKAGE};end`
+  const nonce = crypto.randomBytes(16).toString('base64')
+  const ok = !!params.mt_auth
+  res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; base-uri 'none'`)
+  res.setHeader('Cache-Control', 'no-store')
+  const attr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+  res.type('html').send(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>MockTest</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f8fafc;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;color:#111827;text-align:center;padding:24px;box-sizing:border-box}
+.m{width:52px;height:52px;border-radius:14px;background:#F06535;color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;margin:0 auto 16px}
+a.b{display:inline-block;margin-top:18px;background:#F06535;color:#fff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:12px}p{color:#6b7280;margin:6px 0 0}</style>
+</head><body><div><div class="m">MT</div><h1 style="font-size:20px;margin:0">${ok ? 'Signed in' : 'Sign-in did not finish'}</h1>
+<p>${ok ? 'Returning to the MockTest app…' : 'Go back to the app and try again.'}</p>
+<a class="b" href="${attr(appUrl)}">Open MockTest app</a></div>
+<script nonce="${nonce}">(function(){var a=${JSON.stringify(appUrl).replace(/</g, '\\u003c')},i=${JSON.stringify(intentUrl).replace(/</g, '\\u003c')};
+location.href=/Android/i.test(navigator.userAgent)?i:a;})();</script></body></html>`)
+}
 
 // Same answer for every email, so these can't be used to discover which emails exist / are admins.
 export const FORGOT_MESSAGE = 'If this email belongs to an author account, a password reset link has been sent. Check your inbox (and spam folder).'
@@ -114,7 +143,7 @@ export function authRoutes({ store, config, authService, auth }) {
   /* ── Google / Apple (web) ────────────────────────────────────────────── */
   r.get('/oauth/:provider/start', limit(30, 15, 'Too many sign-in attempts'), async (req, res, next) => {
     if (!PROVIDERS.includes(req.params.provider)) return res.status(400).json({ error: 'Unknown sign-in provider' })
-    const returnTo = allowedUrl(String(req.query.return || '')) || defaultSite()
+    const returnTo = String(req.query.return || '') === APP_RETURN ? APP_RETURN : (allowedUrl(String(req.query.return || '')) || defaultSite())
     try {
       const { url, cookie } = await authService.oauthStart(req.params.provider, { callbackUrl: callbackUrl(req), returnTo })
       res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(cookie)}; Path=${req.baseUrl}/oauth; Max-Age=600; HttpOnly; SameSite=Lax${req.secure ? '; Secure' : ''}`)
@@ -124,16 +153,24 @@ export function authRoutes({ store, config, authService, auth }) {
 
   r.get('/oauth/callback', async (req, res) => {
     const clear = `${COOKIE}=; Path=${req.baseUrl}/oauth; Max-Age=0; HttpOnly; SameSite=Lax${req.secure ? '; Secure' : ''}`
+    const cookie = readCookie(req, COOKIE)
+    // Started from the app? Then every outcome (success, cancel, error) goes back to the app, not the website.
+    const fromApp = authService.returnToFromCookie?.(cookie) === APP_RETURN
     const back = (target, hash) => { res.setHeader('Set-Cookie', clear); res.redirect(302, `${target.split('#')[0]}#${hash}`) }
+    const fail = (msg) => {
+      if (fromApp) { res.setHeader('Set-Cookie', clear); return appReturnPage(res, { mt_auth_error: msg }) }
+      back(fallback, `mt_auth_error=${encodeURIComponent(msg)}`)
+    }
     const fallback = defaultSite()
-    if (req.query.error) return back(fallback, `mt_auth_error=${encodeURIComponent(String(req.query.error_description || req.query.error))}`)
-    if (!req.query.code) return back(fallback, 'mt_auth_error=' + encodeURIComponent('Sign-in was cancelled'))
+    if (req.query.error) return fail(String(req.query.error_description || req.query.error))
+    if (!req.query.code) return fail('Sign-in was cancelled')
     try {
-      const { code, returnTo } = await authService.oauthCallback(String(req.query.code), readCookie(req, COOKIE))
+      const { code, returnTo } = await authService.oauthCallback(String(req.query.code), cookie)
+      if (returnTo === APP_RETURN) { res.setHeader('Set-Cookie', clear); return appReturnPage(res, { mt_auth: code }) }   // sealed, valid 60 s
       back(allowedUrl(returnTo) || fallback, `mt_auth=${code}`)                 // sealed, valid 60 s
     } catch (e) {
       log('auth.oauth_failed', { message: e.message })
-      back(fallback, `mt_auth_error=${encodeURIComponent(e.message || 'Sign-in failed')}`)
+      fail(e.message || 'Sign-in failed')
     }
   })
 

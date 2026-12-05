@@ -101,6 +101,9 @@ export function createAuthService(serviceSupabase, config) {
     return { code: sealer.seal({ s: publicSession(data.session) }, 60), returnTo: state.r }
   }
 
+  /** Where a sign-in started from (website URL or 'app'), read from the sealed cookie — used for error returns. */
+  function returnToFromCookie(cookieValue) { return sealer.open(cookieValue)?.r || null }
+
   /** Website redeems the sealed 60-second code → session + user. */
   async function redeem(sealedCode) {
     const p = sealer.open(sealedCode)
@@ -110,5 +113,5 @@ export function createAuthService(serviceSupabase, config) {
     return { session: p.s, user }
   }
 
-  return { login, refresh, revoke, userFromToken, oauthStart, oauthCallback, redeem, oauthEnabled: sealer.enabled }
+  return { login, refresh, revoke, userFromToken, oauthStart, oauthCallback, returnToFromCookie, redeem, oauthEnabled: sealer.enabled }
 }
