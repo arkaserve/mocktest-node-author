@@ -1,0 +1,110 @@
+name: Deploy mocktest-node-author to OCI Production
+
+# Manual production deploy, same pattern as the Python API (arkaserve/mocktest-engine):
+#   Actions → "Deploy mocktest-node-author to OCI Production" → Run workflow → type: deploy
+# It runs on the private OCI runner (the server is not reachable from the internet) and calls the
+# root-owned helper installed from ops/deploy-oci.sh. One-time setup (outside this repo):
+#   1. Org → Settings → Actions → Runner groups: allow the oci-private-production runner for this repo.
+#   2. This repo → Settings → Environments → production: secret APP_ENV_JSON = the server's settings as a
+#      JSON object, e.g. {"PORT":"4002","SUPABASE_URL":"…",…}; optional variable NODE_BIN (default /usr/bin/node, Node >= 20).
+#   3. On the server: install ops/deploy-oci.sh as /usr/local/sbin/deploy-mocktest-node-author (owner root, mode 0755)
+#      and allow the runner user to run exactly that command with sudo.
+# Nothing is changed on the server unless every check in "Verify deployment target" passes.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: Type deploy to confirm a production deployment
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oci-production-mocktest-node-author
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.inputs.confirm_production == 'deploy'
+    runs-on: [self-hosted, linux, oci-private-production]
+    environment: production
+    env:
+      APP: mocktest-node-author
+      HELPER: /usr/local/sbin/deploy-mocktest-node-author
+      NODE_BIN: ${{ vars.NODE_BIN || '/usr/bin/node' }}
+      DEFAULT_PORT: '4002'
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Verify deployment target
+        shell: bash
+        env:
+          APP_ENV_JSON: ${{ secrets.APP_ENV_JSON }}
+        run: |
+          set -euo pipefail
+          test -f package.json && test -f package-lock.json && test -f src/index.js
+          test -x "$HELPER" || {
+            echo "Production deployment is not ready: install ops/deploy-oci.sh on the private runner as $HELPER (root-owned) and allow the runner to run it with sudo."
+            exit 1
+          }
+          test -x "$NODE_BIN" || { echo "Node executable not found at $NODE_BIN — set the NODE_BIN repository variable."; exit 1; }
+          "$NODE_BIN" -e 'if (Number(process.versions.node.split(".")[0]) < 20) { console.error("Node >= 20 required, found " + process.version); process.exit(1) }'
+          test -n "${APP_ENV_JSON:-}" || { echo "The production environment secret APP_ENV_JSON is missing."; exit 1; }
+          printf '%s' "$APP_ENV_JSON" | "$NODE_BIN" -e '
+            let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+              let v; try { v = JSON.parse(s) } catch { console.error("APP_ENV_JSON is not valid JSON."); process.exit(1) }
+              if (!v || typeof v !== "object" || Array.isArray(v)) { console.error("APP_ENV_JSON must be a JSON object."); process.exit(1) }
+              const bad = Object.entries(v).filter(([k, x]) => !/^[A-Z][A-Z0-9_]*$/.test(k) || typeof x !== "string").map(([k]) => k)
+              if (bad.length) { console.error("APP_ENV_JSON: every key must be UPPER_CASE and every value a string. Check: " + bad.join(", ")); process.exit(1) }
+            })'
+
+      - name: Install production dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(dirname "$NODE_BIN"):$PATH"
+          npm ci --omit=dev
+
+      - name: Run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(dirname "$NODE_BIN"):$PATH"
+          npm test
+
+      - name: Deploy to OCI production
+        shell: bash
+        env:
+          APP_ENV_JSON: ${{ secrets.APP_ENV_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ENV_FILE="$(mktemp "$RUNNER_TEMP/$APP-env.XXXXXX")"
+          trap 'rm -f "$ENV_FILE"' EXIT
+          printf '%s' "$APP_ENV_JSON" > "$ENV_FILE"
+          sudo "$HELPER" "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$ENV_FILE" "$NODE_BIN"
+
+      - name: Health check
+        shell: bash
+        env:
+          APP_ENV_JSON: ${{ secrets.APP_ENV_JSON }}
+        run: |
+          set -euo pipefail
+          PORT="$(printf '%s' "$APP_ENV_JSON" | "$NODE_BIN" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).PORT||process.env.DEFAULT_PORT))')"
+          body=""
+          for i in $(seq 1 20); do
+            if body="$(curl -fsS --max-time 5 "http://127.0.0.1:$PORT/health")"; then break; fi
+            sleep 3
+          done
+          test -n "$body" || { echo "$APP did not answer on 127.0.0.1:$PORT/health"; exit 1; }
+          echo "$body"
+          printf '%s' "$body" | "$NODE_BIN" -e '
+            let s = ""; process.stdin.on("data", d => s += d).on("end", () => {
+              const h = JSON.parse(s)
+              if (!h.ok) { console.error("Health check: ok is not true"); process.exit(1) }
+              if ((h.missingConfig || []).length) { console.error("Missing settings on the server: " + h.missingConfig.join(", ")); process.exit(1) }
+              console.log("Healthy: " + h.service)
+            })'
