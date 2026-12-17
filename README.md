@@ -28,8 +28,8 @@ Admin panel (browser) ── Supabase login token ──▶ this server ── c
    - `SUPER_ADMIN_EMAILS` — comma-separated emails that are always super admins
    - `MAIN_API_URL`, `MAIN_API_ADMIN_KEY` — the existing MockTest API and its admin key
    - `ALLOWED_ORIGINS` — the frontend URL(s), default `http://localhost:3000`
-3. `npm install` then `npm run dev` → <http://localhost:4000/health>
-4. In the MockTest frontend's **local** `.env.development` set `VITE_ACCESS_API_URL=http://localhost:4000`
+3. `npm install` then `npm run dev` → <http://localhost:4002/health>
+4. In the MockTest frontend's **local** `.env.development` set `VITE_ACCESS_API_URL=http://localhost:4002`
    and restart `npm run dev` there. Without this variable the frontend behaves exactly as before.
 
 ## API

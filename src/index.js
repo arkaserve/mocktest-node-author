@@ -1,4 +1,4 @@
-// Local / any Node host: `npm run dev` or `npm start` → http://localhost:4000
+// Local / any Node host: `npm run dev` or `npm start` → http://localhost:4002
 import { buildServer } from './build.js'
 import { log } from './lib/log.js'
 
