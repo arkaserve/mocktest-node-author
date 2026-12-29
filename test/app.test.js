@@ -341,3 +341,25 @@ test("unreachable question server → clear 502 message (not a generic server er
   srv.close()
   assert.equal(r.status, 502); assert.match((await r.json()).error, /question-generation server/)
 })
+
+test('live Python API needs the user: admin calls forward the caller token; Author sign-in syncs the role claim', async () => {
+  const seen = []
+  const recApi = {
+    get: async (url, cfg = {}) => { seen.push(['GET', url, cfg.headers?.Authorization]); return { status: 200, data: url === '/admin/stats' ? { exams: [] } : {} } },
+    request: async (cfg) => { seen.push([cfg.method.toUpperCase(), cfg.url, cfg.headers?.Authorization]); return { status: 200, data: { ok: true } } },
+  }
+  const synced = []
+  const store2 = { ...store, syncRoleClaim: async (u, role) => { synced.push([u.email, role]); return true } }
+  const srv = createApp({ store: store2, authService, mainApi: recApi, config }).listen(0)
+  await new Promise((r) => srv.once('listening', r))
+  const b = `http://127.0.0.1:${srv.address().port}`
+  try {
+    assert.equal((await fetch(b + '/api/admin/stats', { headers: { Authorization: 'Bearer tok-banking' } })).status, 200)
+    assert.equal((await fetch(b + '/api/admin/seed-status', { headers: { Authorization: 'Bearer tok-banking' } })).status, 200)
+    assert.deepEqual(seen.map((s) => s[2]), ['Bearer tok-banking', 'Bearer tok-banking'])      // user's token reached Python
+    const li = await fetch(b + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'bank@arkaserve.com', password: 'good', app: 'admin' }) })
+    assert.equal(li.status, 200)
+    assert.deepEqual(synced, [['bank@arkaserve.com', 'admin']])
+    assert.equal((await li.json()).session.access_token, 'tok-banking')                        // from authService.refresh
+  } finally { srv.close() }
+})
